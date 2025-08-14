@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "async-processor": {
+      "command": "python3",
+      "args": [
+        "async_server.py"
+      ],
+      "cwd": "/Users/wz/Desktop/zPersonalProjects/AsyncMCPTest",
+      "env": {}
+    }
+  }
+}
