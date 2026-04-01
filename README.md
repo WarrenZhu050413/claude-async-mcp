@@ -1,136 +1,145 @@
-# claude-async-mcp
+# AWS + Terraform Simulator
 
-An async MCP (Model Context Protocol) server for concurrent Claude CLI processing with non-blocking monitoring.
+A Python simulation of AWS and Terraform built for learning. Every module maps
+directly to one real-world concept. No external dependencies — pure Python 3.11+.
 
-## Features
+## What this teaches
 
-- ✨ **Concurrent Processing**: Handle multiple Claude CLI requests simultaneously
-- 🚀 **Non-blocking Architecture**: Process monitoring without blocking the event loop
-- 📁 **Configurable Output**: Specify output directory via command-line argument
-- 🔄 **Real-time Status**: Track task status and completion in real-time
-- 📝 **Comprehensive Output**: Saves responses with metadata in Markdown format
+| Module | Real-world concept |
+|--------|-------------------|
+| `hcl_parser.py` | How Terraform reads `.tf` files (tokenizer + recursive descent parser) |
+| `interpolation.py` | How `${var.x}` and `${aws_vpc.main.id}` expressions are resolved |
+| `state.py` | What `terraform.tfstate` is and why it exists |
+| `graph.py` | How Terraform orders resource creation (dependency DAG + topological sort) |
+| `planner.py` | How `terraform plan` diffs desired config vs current state |
+| `aws/` | What AWS resource handlers look like (CRUD + computed attributes) |
+| `cli.py` | How `init / plan / apply / destroy / state` commands work |
 
-## Installation
-
-```bash
-# Clone the repository
-git clone https://github.com/WarrenZhu050413/claude-async-mcp.git
-cd claude-async-mcp
-
-# Create virtual environment
-python3 -m venv venv
-source venv/bin/activate  # On Windows: venv\Scripts\activate
-
-# Install dependencies
-pip install -r requirements.txt
-```
-
-## Prerequisites
-
-- Python 3.8+
-- Claude CLI installed and configured with API key
-- FastMCP and MCP libraries (installed via requirements.txt)
-
-## Usage
-
-### Basic Usage
+## Quickstart
 
 ```bash
-# Run with default output directory (./async)
-python async_server.py
+# 1. Initialise the working directory
+python terraform.py -chdir examples init
 
-# Run with custom output directory
-python async_server.py --output-dir ./my_output
+# 2. See what will be created (no changes to state)
+python terraform.py -chdir examples plan
+
+# 3. Create the infrastructure
+python terraform.py -chdir examples apply -auto-approve
+
+# 4. Inspect what was created
+python terraform.py -chdir examples state list
+python terraform.py -chdir examples state show aws_instance.web
+python terraform.py -chdir examples state show aws_vpc.main
+
+# 5. Run plan again — should show "No changes"
+python terraform.py -chdir examples plan
+
+# 6. Tear everything down
+python terraform.py -chdir examples destroy -auto-approve
 ```
 
-### MCP Tools
+## Key concepts illustrated
 
-The server provides three main tools:
+### The state file
 
-1. **`async_submit`**: Submit a query for asynchronous processing
-   - Args: `query` (string), `model` (string, default: "sonnet")
-   - Returns: Task ID and status
+After `apply`, look at `examples/terraform.tfstate`. It's a JSON file with:
+- Every resource that was created
+- All of its attributes (IDs, ARNs, IPs, etc.)
+- Which resources depend on which others
+- A `serial` number that increments on every write
 
-2. **`async_status`**: Check the status of a submitted task
-   - Args: `task_id` (string)
-   - Returns: Task status, duration, and output file location
+This is why `plan` can show "No changes" — it reads this file and compares
+against your `.tf` config. If you delete `terraform.tfstate` and run `plan`,
+it will want to recreate everything (it thinks nothing exists).
 
-3. **`list_tasks`**: List all tasks (running and completed)
-   - Returns: Summary of all tasks with their status
+### Dependency ordering
 
-### Example Integration
-
-```python
-# Example: Using with MCP client
-from mcp import Client
-
-client = Client()
-client.connect("claude-async-mcp")
-
-# Submit a task
-response = client.call_tool("async_submit", {
-    "query": "What is the capital of France?",
-    "model": "sonnet"
-})
-task_id = response["task_id"]
-
-# Check status
-status = client.call_tool("async_status", {"task_id": task_id})
-print(f"Task status: {status['status']}")
-
-# List all tasks
-all_tasks = client.call_tool("list_tasks", {})
-print(f"Total tasks: {all_tasks['total_tasks']}")
-```
-
-## Output Format
-
-Each completed task generates a Markdown file in the output directory with:
-- Task metadata (ID, query, model, timing)
-- Claude's response
-- Error output (if any)
-- Execution details
-
-Example output file: `12345678_What_is_the_capital_of_France.md`
-
-## Architecture
-
-The server uses Python's `asyncio` for true concurrent processing:
-- Non-blocking subprocess monitoring using `process.returncode` checks
-- Event loop-based task management
-- Efficient resource utilization with minimal overhead
-
-## Command-line Options
+The example creates resources in this order:
 
 ```
-usage: async_server.py [-h] [--output-dir OUTPUT_DIR]
-
-Async MCP Server for concurrent Claude CLI processing
-
-options:
-  -h, --help            show this help message and exit
-  --output-dir OUTPUT_DIR
-                        Directory for output files (default: ./async)
+aws_iam_role.ec2_role  ──┐
+aws_s3_bucket.assets      │  (no dependencies, run first)
+aws_vpc.main           ──┤
+                          │
+aws_subnet.public      ←─┘ (needs vpc.id)
+aws_security_group.web ←─┘ (needs vpc.id)
+                          │
+aws_instance.web       ←──┴─ (needs subnet.id + sg.id + iam.name)
 ```
 
-## Performance
+Destroy happens in reverse: instances first, then subnets/SGs, then VPC.
 
-- Concurrent processing provides 3x+ speedup for multiple queries
-- Non-blocking architecture maintains responsiveness
-- Minimal resource overhead (~50MB memory per instance)
+### `(known after apply)`
 
-## License
+During `plan`, some attributes like `id`, `arn`, `private_ip` show
+`(known after apply)`. These are generated by AWS (or in our simulation,
+by UUID generation) and can't be predicted before the resource is created.
 
-MIT License - See LICENSE file for details
+This is why `subnet_id = "${aws_subnet.public.id}"` shows as unknown during
+plan — the subnet doesn't exist yet, so its ID is unknown.
 
-## Contributing
+### Force replacement
 
-Contributions are welcome! Please feel free to submit a Pull Request.
+Change `cidr_block` on `aws_vpc.main` and run `plan`. You'll see `-/+` instead
+of `~`. This means Terraform must **destroy the old VPC and create a new one**
+because AWS doesn't allow resizing a VPC's CIDR in-place.
 
-## Author
+Attributes that force replacement are listed in each handler's `forces_replace` set.
 
-Warren Zhu
+## File structure
 
-## Acknowledgments
+```
+terraform.py              Entry point
+examples/
+  main.tf                 A 3-tier web app (VPC + subnet + SG + EC2 + S3 + IAM)
+  variables.tf            Variable declarations with defaults
+  outputs.tf              Output value declarations
+terraform_sim/
+  hcl_parser.py           Tokenizer + recursive descent HCL parser
+  interpolation.py        ${...} expression resolver
+  state.py                terraform.tfstate read/write
+  graph.py                Dependency DAG + Kahn's topological sort
+  planner.py              Plan generation and coloured output rendering
+  cli.py                  argparse-based command dispatcher
+  aws/
+    base.py               AWSResource abstract base class
+    registry.py           Maps type strings to handler instances
+    vpc.py                aws_vpc
+    subnet.py             aws_subnet
+    security_group.py     aws_security_group
+    instance.py           aws_instance (EC2)
+    s3_bucket.py          aws_s3_bucket
+    iam_role.py           aws_iam_role
+```
 
-Built with [FastMCP](https://gofastmcp.com) for the Model Context Protocol implementation.
+## Supported resources
+
+| Type | Key attributes |
+|------|----------------|
+| `aws_vpc` | `cidr_block`, `enable_dns_hostnames` |
+| `aws_subnet` | `vpc_id`, `cidr_block`, `availability_zone` |
+| `aws_security_group` | `vpc_id`, `ingress`/`egress` blocks |
+| `aws_instance` | `ami`, `instance_type`, `subnet_id`, `vpc_security_group_ids` |
+| `aws_s3_bucket` | `bucket`, `force_destroy` |
+| `aws_iam_role` | `name`, `assume_role_policy` |
+
+## Try breaking things
+
+**Experiment 1 — drift detection**
+Apply, then manually edit `terraform.tfstate` and change a tag value. Run `plan`.
+Terraform will detect the drift and propose to fix it.
+
+**Experiment 2 — force replacement**
+Apply, then change `cidr_block` in `main.tf` from `"10.0.0.0/16"` to
+`"172.16.0.0/16"`. Run `plan`. See the `-/+` replacement annotation.
+
+**Experiment 3 — partial failure**
+Add a resource with a typo in the type: `resource "aws_invalid" "test" {}`.
+Run `apply`. Watch it error with a clear message about unsupported resource types.
+
+**Experiment 4 — variable override**
+```bash
+python terraform.py -chdir examples plan -var 'environment=prod' -var 'instance_type=m5.large'
+```
+Watch how `name_prefix` in tags changes because it references `var.environment`.
